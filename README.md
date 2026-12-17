@@ -16,11 +16,41 @@ By the time a nurse or physician reviews the case, the early warning signs have 
 
 CareGiver AI closes that gap. A caregiver records a voice note or types visit observations, and the system runs them through a multi-stage AI pipeline that:
 
-1. **Cleans the transcript** -- fixes ASR artifacts, normalizes medical terminology, removes filler words while preserving every clinically relevant detail
-2. **Structures the data** -- extracts observations, vitals, medication notes, concerns, activities completed, and suggested follow-ups into a consistent JSON schema
-3. **Analyzes clinical risks** -- surfaces fall risk, medication issues, mobility decline, and deterioration signals with severity levels and contributing-factor reasoning
+1. **Cleans the transcript** — fixes ASR artifacts, normalizes medical terminology, removes filler words while preserving every clinically relevant detail
+2. **Structures the data** — extracts observations, vitals, medication notes, concerns, activities completed, and suggested follow-ups into a consistent JSON schema
+3. **Analyzes clinical risks** — surfaces fall risk, medication issues, mobility decline, and deterioration signals with severity levels and contributing-factor reasoning
 
 The output is a structured patient record with risk flags, trend intelligence across visits, an AI confidence score, and a one-click EMR export formatted for clinical documentation workflows.
+
+---
+
+## AI Provider Configuration
+
+### LLM Inference — IU REALLMS
+
+All language model inference (transcript cleaning, clinical structuring, risk analysis) is powered by **Indiana University's REALLMS API**.
+
+| Variable | Default | Description |
+|---|---|---|
+| `REALLMS_API_KEY` | *(required)* | Bearer token for authentication |
+| `REALLMS_BASE_URL` | `https://reallms.rescloud.iu.edu/direct/v1` | REALLMS API base URL |
+| `REALLMS_MODEL` | `gpt-oss-120b` | Model used for all LLM calls |
+
+**Obtaining the API key:** Contact Indiana University's research computing team or your REALLMS account administrator to obtain a Bearer token.
+
+The REALLMS API is OpenAI-compatible. The application communicates with it via the OpenAI SDK configured with the REALLMS base URL and Bearer token. All three pipeline stages (transcript cleaning, clinical structuring, risk analysis) route through the centralized client in `lib/ai/reallms.ts`.
+
+REALLMS credentials are **server-side only** — they are accessed exclusively in Next.js API routes (`app/api/analyze/route.ts`) and never bundled into the browser.
+
+### Voice Transcription — OpenAI Whisper
+
+Voice transcription continues to use **OpenAI Whisper** (`whisper-1`) because REALLMS does not provide a compatible audio transcription endpoint.
+
+| Variable | Description |
+|---|---|
+| `OPENAI_API_KEY` | OpenAI API key for Whisper transcription only |
+
+If you do not use voice recording, `OPENAI_API_KEY` is optional. All LLM inference functionality works with REALLMS alone.
 
 ---
 
@@ -34,11 +64,12 @@ Voice/Text Input
 │              Next.js API Routes                  │
 │                                                  │
 │  /api/transcribe ──► OpenAI Whisper (STT)        │
+│                      (OPENAI_API_KEY)            │
 │                                                  │
 │  /api/analyze ──► Multi-Stage LLM Pipeline       │
-│    ├── Stage 1: Transcript Cleaning (GPT-4o-mini)│
-│    ├── Stage 2: Clinical Structuring (JSON mode) │
-│    └── Stage 3: Risk Analysis (JSON mode)        │
+│    ├── Stage 1: Transcript Cleaning              │
+│    ├── Stage 2: Clinical Structuring (JSON)      │  ← IU REALLMS
+│    └── Stage 3: Risk Analysis (JSON)             │     gpt-oss-120b
 │                                                  │
 └─────────────────────────────────────────────────┘
       │
@@ -61,15 +92,17 @@ Voice/Text Input
 
 ### AI Pipeline Detail
 
-The pipeline (`lib/ai/pipeline.ts`) chains three LLM calls sequentially, each with a specialized system prompt:
+The pipeline (`lib/ai/pipeline.ts`) chains three LLM calls sequentially through the **IU REALLMS API**, each with a specialized system prompt:
 
-**Stage 1 -- Transcript Cleaning** (`TRANSCRIPT_CLEANER`): Domain-aware normalization of voice-to-text output. Corrects medical homophones ("blood pleasure" → "blood pressure", "mats" → "meds"), removes filler words, standardizes abbreviations. Conservative by design: it preserves meaning and never invents observations.
+**Stage 1 — Transcript Cleaning** (`TRANSCRIPT_CLEANER`): Domain-aware normalization of voice-to-text output. Corrects medical homophones ("blood pleasure" → "blood pressure", "mats" → "meds"), removes filler words, standardizes abbreviations. Conservative by design: it preserves meaning and never invents observations.
 
-**Stage 2 -- Clinical Structuring** (`CLINICAL_STRUCTURER`): Converts cleaned text into structured JSON using OpenAI's `json_object` response format. Outputs: visit summary, key observations, activities completed, medication notes, concerns, suggested follow-ups, and a care-level indicator (`stable | watch | attention_needed`). Uses cautious clinical language ("may suggest" over "indicates").
+**Stage 2 — Clinical Structuring** (`CLINICAL_STRUCTURER`): Converts cleaned text into structured JSON. Outputs: visit summary, key observations, activities completed, medication notes, concerns, suggested follow-ups, and a care-level indicator (`stable | watch | attention_needed`). Uses cautious clinical language ("may suggest" over "indicates").
 
-**Stage 3 -- Risk Analysis** (`RISK_ANALYZER`): Takes the structured data as input and identifies clinical risks with severity ratings (`low | medium | high`) and explanatory reasoning. Focuses on fall risk, medication issues, mobility decline, fatigue, and safety hazards. Returns an empty array when no risks are present rather than hallucinating concerns.
+**Stage 3 — Risk Analysis** (`RISK_ANALYZER`): Takes the structured data as input and identifies clinical risks with severity ratings (`low | medium | high`) and explanatory reasoning. Focuses on fall risk, medication issues, mobility decline, fatigue, and safety hazards.
 
-All three stages use `gpt-4o-mini` with `temperature: 0.2` for deterministic, reproducible outputs. JSON parsing includes defensive extraction (handles code blocks, partial JSON) and graceful fallbacks.
+All three stages use `temperature: 0.2` for deterministic, reproducible outputs. JSON parsing includes defensive extraction (handles code blocks, partial JSON) and graceful fallbacks.
+
+The centralized REALLMS client lives in `lib/ai/reallms.ts` and is used by all pipeline stages. No pipeline code initializes its own client.
 
 ### Client-Side Intelligence
 
@@ -94,15 +127,6 @@ The insights layer (`lib/insights-utils.ts`) runs entirely client-side with no a
 | `/ai-insights` | Grouped insight cards (observations, reminders, recommendations) |
 | `/patients/[id]` | Care timeline with visit-over-visit trend indicators and severity badges |
 
-### Key UI Patterns
-
-- **Multi-patient session store**: Patients and their visit histories persist in `sessionStorage` via a React context provider. No backend database, no login required.
-- **Voice recorder component**: Full MediaRecorder integration with permission handling, MIME type detection, audio preview/playback, and format validation (webm, mp4, wav, m4a).
-- **Patient safety banner**: Color-coded risk indicator (red/yellow/green) with contextual messaging based on risk severity.
-- **Visit-over-visit comparison**: The insights page lets you toggle between visits and see what changed (new concerns, worsening signals, improvements).
-- **Transcript highlighting**: Risk-relevant keywords in the raw transcript are highlighted to trace AI conclusions back to source evidence.
-- **EMR export**: One-click copy with Assessment/Risks/Plan structure using softened clinical language suitable for documentation.
-
 ---
 
 ## Tech Stack
@@ -112,7 +136,7 @@ The insights layer (`lib/insights-utils.ts`) runs entirely client-side with no a
 | Framework | Next.js 14 (App Router) |
 | Language | TypeScript (strict mode) |
 | Styling | Tailwind CSS 3.4 |
-| AI / LLM | OpenAI API (GPT-4o-mini, Whisper) |
+| LLM / AI | IU REALLMS API (gpt-oss-120b) |
 | Speech-to-Text | OpenAI Whisper via `/api/transcribe` |
 | State | React Context + sessionStorage |
 | Fonts | Geist Sans / Geist Mono (local) |
@@ -126,7 +150,8 @@ No external database. No authentication layer. The app is designed as a privacy-
 ### Prerequisites
 
 - Node.js 18+
-- An OpenAI API key ([get one here](https://platform.openai.com/api-keys))
+- An IU REALLMS API key (required for AI analysis)
+- An OpenAI API key (optional — only needed for voice transcription)
 
 ### Setup
 
@@ -136,10 +161,16 @@ cd CareGiver-AI
 npm install
 ```
 
-Create a `.env.local` file:
+Create a `.env.local` file (copy from `.env.example`):
 
 ```
-OPENAI_API_KEY=sk-your-key-here
+# IU REALLMS — required for AI analysis
+REALLMS_API_KEY=your-reallms-bearer-token
+REALLMS_BASE_URL=https://reallms.rescloud.iu.edu/direct/v1
+REALLMS_MODEL=gpt-oss-120b
+
+# OpenAI Whisper — optional, only for voice transcription
+OPENAI_API_KEY=sk-your-openai-key
 ```
 
 Run the dev server:
@@ -155,7 +186,7 @@ Open [http://localhost:3000](http://localhost:3000).
 1. Click **Try the Demo** on the homepage
 2. Add a patient (name + age) via the dropdown in the header
 3. Use the sample transcript or record your own voice note
-4. Click **Analyze with CareGiver AI** (~3-5 seconds)
+4. Click **Analyze with CareGiver AI** (~3–5 seconds)
 5. Explore the insights: risk breakdown, trend analysis, EMR export
 6. Record another visit for the same patient to unlock longitudinal trend intelligence
 
@@ -166,8 +197,8 @@ Open [http://localhost:3000](http://localhost:3000).
 ```
 ├── app/
 │   ├── api/
-│   │   ├── analyze/route.ts       # AI pipeline endpoint (Clean → Structure → Risk)
-│   │   └── transcribe/route.ts    # Whisper speech-to-text endpoint
+│   │   ├── analyze/route.ts       # AI pipeline endpoint (REALLMS: Clean → Structure → Risk)
+│   │   └── transcribe/route.ts    # Whisper speech-to-text endpoint (OpenAI Whisper)
 │   ├── dashboard/page.tsx         # Patient overview + AI snapshot
 │   ├── insights/page.tsx          # Full analysis view + EMR export
 │   ├── ai-insights/page.tsx       # Grouped insight cards
@@ -182,9 +213,10 @@ Open [http://localhost:3000](http://localhost:3000).
 │   └── navbar/                    # Responsive nav with mobile portal menu
 ├── lib/
 │   ├── ai/
-│   │   ├── pipeline.ts            # 3-stage LLM pipeline (core logic)
+│   │   ├── reallms.ts             # Centralized IU REALLMS client (singleton)
+│   │   ├── pipeline.ts            # 3-stage LLM pipeline — powered by REALLMS
 │   │   ├── prompts.ts             # System prompts for each pipeline stage
-│   │   └── openai.ts              # Singleton OpenAI client
+│   │   └── openai.ts              # OpenAI client — Whisper transcription only
 │   ├── insights-utils.ts          # Client-side trend analysis & intelligence
 │   ├── patient-store.tsx          # Multi-patient session store (Context + sessionStorage)
 │   └── utils.ts                   # Shared utilities
@@ -196,22 +228,13 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Design Decisions
 
-**Why a multi-stage pipeline instead of a single prompt?** Each stage has a focused responsibility with its own system prompt, temperature, and output format. This makes outputs more predictable, easier to debug, and allows each stage to be tested or swapped independently. The structuring and risk stages use JSON mode to enforce schema compliance.
+**Why a multi-stage pipeline instead of a single prompt?** Each stage has a focused responsibility with its own system prompt, temperature, and output format. This makes outputs more predictable, easier to debug, and allows each stage to be tested or swapped independently.
 
-**Why client-side trend analysis?** Longitudinal comparisons (visit-over-visit diffs, worsening signals, improvement tracking) are deterministic operations on structured data. Running them client-side eliminates unnecessary API calls and latency. The intelligence layer in `insights-utils.ts` is ~500 lines of pure functions with no side effects.
+**Why client-side trend analysis?** Longitudinal comparisons (visit-over-visit diffs, worsening signals, improvement tracking) are deterministic operations on structured data. Running them client-side eliminates unnecessary API calls and latency.
 
-**Why sessionStorage instead of a database?** This is a demonstration of the AI pipeline and clinical intelligence layer, not a production EHR. Keeping data in the browser session means zero infrastructure, no authentication, and no risk of persisting patient data. A production version would swap this for a proper backend with HIPAA-compliant storage.
+**Why sessionStorage instead of a database?** This is a demonstration of the AI pipeline and clinical intelligence layer, not a production EHR. Keeping data in the browser session means zero infrastructure, no authentication, and no risk of persisting patient data.
 
-**Why cautious clinical language?** Every prompt and export function uses hedged language ("may suggest", "consistent with", "observed" instead of "detected" or "confirms"). The system is designed to support clinical judgment, not replace it. Safety disclaimers appear throughout the UI.
-
----
-
-## What This Demonstrates
-
-- **Applied LLM engineering**: Multi-stage chained pipeline with structured outputs, defensive JSON parsing, and domain-specific prompt design
-- **Full-stack AI product thinking**: From voice input to structured clinical output to exportable documentation, with UX that serves the actual workflow
-- **Healthcare AI safety patterns**: Conservative risk analysis, cautious language, provenance tracing (transcript highlighting), confidence scoring, and consistent safety disclaimers
-- **Production-quality frontend**: TypeScript strict mode, responsive mobile-first design, accessible components (ARIA labels, focus management, keyboard navigation), dark mode support
+**Why cautious clinical language?** Every prompt and export function uses hedged language ("may suggest", "consistent with", "observed" instead of "detected" or "confirms"). The system is designed to support clinical judgment, not replace it.
 
 ---
 

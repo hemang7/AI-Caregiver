@@ -2,11 +2,14 @@
  * AI Caregiver Co-Pilot — Visit Processing Pipeline
  *
  * Chained pipeline: Clean → Structure → Analyze Risks
- * Server-side only. Uses OpenAI SDK.
+ * Server-side only. Powered by IU REALLMS API (OpenAI-compatible).
+ *
+ * All LLM calls go through the centralized REALLMS client in lib/ai/reallms.ts.
+ * No OpenAI credentials are used in this file.
  */
 
 import OpenAI from "openai";
-import { getOpenAIClient } from "./openai";
+import { getREALLMSClient, getREALLMSModel } from "./reallms";
 import {
   TRANSCRIPT_CLEANER,
   CLINICAL_STRUCTURER,
@@ -60,12 +63,6 @@ export class PipelineError extends Error {
 }
 
 // =============================================================================
-// Config
-// =============================================================================
-
-const MODEL = "gpt-4o-mini";
-
-// =============================================================================
 // Step 1: Clean Transcript
 // =============================================================================
 
@@ -77,10 +74,11 @@ export async function cleanTranscript(
   rawText: string,
   client?: OpenAI
 ): Promise<string> {
-  const openai = client ?? getOpenAIClient();
+  const reallms = client ?? getREALLMSClient();
+  const model = getREALLMSModel();
 
-  const completion = await openai.chat.completions.create({
-    model: MODEL,
+  const completion = await reallms.chat.completions.create({
+    model,
     messages: [
       { role: "system", content: TRANSCRIPT_CLEANER },
       {
@@ -116,12 +114,11 @@ export async function structureVisitData(
   cleanedTranscript: string,
   client?: OpenAI
 ): Promise<StructuredVisitData> {
-  const openai = client ?? getOpenAIClient();
+  const reallms = client ?? getREALLMSClient();
+  const model = getREALLMSModel();
 
-  const completion = await openai.chat.completions.create({
-    model: MODEL,
-    response_format: { type: "json_object" },
-
+  const completion = await reallms.chat.completions.create({
+    model,
     messages: [
       { role: "system", content: CLINICAL_STRUCTURER },
       {
@@ -157,14 +154,13 @@ export async function analyzeRisks(
   structuredData: StructuredVisitData,
   client?: OpenAI
 ): Promise<RiskAnalysis> {
-  const openai = client ?? getOpenAIClient();
+  const reallms = client ?? getREALLMSClient();
+  const model = getREALLMSModel();
 
   const inputForRisks = JSON.stringify(structuredData, null, 2);
 
-  const completion = await openai.chat.completions.create({
-    model: MODEL,
-    response_format: { type: "json_object" },
-
+  const completion = await reallms.chat.completions.create({
+    model,
     messages: [
       { role: "system", content: RISK_ANALYZER },
       {
@@ -310,6 +306,8 @@ function normalizeSeverity(v: unknown): "low" | "medium" | "high" {
  * 2. Structure visit data
  * 3. Analyze risks
  *
+ * All three stages use the IU REALLMS API (gpt-oss-120b by default).
+ *
  * @param text - Raw transcript from voice-to-text
  * @returns Pipeline result with cleaned transcript, structured data, and risks
  * @throws PipelineError when a step fails
@@ -334,9 +332,9 @@ async function analyzeCaregiverTranscriptInternal(
   text: string,
   client?: OpenAI
 ): Promise<PipelineResult> {
-  const openai = client ?? getOpenAIClient();
+  const reallms = client ?? getREALLMSClient();
 
-  const cleanedTranscript = await cleanTranscript(text, openai).catch((err) => {
+  const cleanedTranscript = await cleanTranscript(text, reallms).catch((err) => {
     throw new PipelineError(
       err instanceof Error ? err.message : "Transcript cleaning failed",
       "clean",
@@ -346,7 +344,7 @@ async function analyzeCaregiverTranscriptInternal(
 
   const structuredData = await structureVisitData(
     cleanedTranscript,
-    openai
+    reallms
   ).catch((err) => {
     throw new PipelineError(
       err instanceof Error ? err.message : "Clinical structuring failed",
@@ -355,7 +353,7 @@ async function analyzeCaregiverTranscriptInternal(
     );
   });
 
-  const risks = await analyzeRisks(structuredData, openai).catch((err) => {
+  const risks = await analyzeRisks(structuredData, reallms).catch((err) => {
     throw new PipelineError(
       err instanceof Error ? err.message : "Risk analysis failed",
       "analyze",

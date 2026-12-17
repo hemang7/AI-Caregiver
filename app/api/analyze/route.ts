@@ -4,12 +4,17 @@
  * AI Caregiver Co-Pilot backend route.
  * Pipeline: Clean → Structure → Risk Analysis
  *
- * Server-only. Safe for production demos.
+ * Powered by IU REALLMS API (gpt-oss-120b).
+ * Server-only. REALLMS credentials never reach the browser.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { analyzeCaregiverTranscript, PipelineError } from "@/lib/ai/pipeline";
-import { isOpenAIConfigured } from "@/lib/ai/openai";
+import {
+  isREALLMSConfigured,
+  classifyREALLMSError,
+  getREALLMSUserMessage,
+} from "@/lib/ai/reallms";
 
 interface AnalyzeRequestBody {
   transcript: string;
@@ -20,14 +25,15 @@ export async function POST(request: NextRequest) {
   console.log("[api/analyze] Request received");
 
   try {
-    // Ensure API key exists
-    if (!isOpenAIConfigured()) {
-      console.warn("[api/analyze] OpenAI not configured");
+    // Preflight: ensure REALLMS is configured before accepting work
+    if (!isREALLMSConfigured()) {
+      console.warn("[api/analyze] REALLMS not configured — REALLMS_API_KEY missing");
 
       return NextResponse.json(
         {
           error: "Service unavailable",
-          message: "Add OPENAI_API_KEY to .env or .env.local, then restart the dev server.",
+          message:
+            "AI service is not configured. Add REALLMS_API_KEY to .env.local, then restart the dev server.",
         },
         { status: 503 }
       );
@@ -83,9 +89,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    console.log("[api/analyze] Running AI pipeline...");
+    console.log("[api/analyze] Running AI pipeline via REALLMS...");
 
-    // Run AI pipeline
+    // Run AI pipeline (REALLMS-powered)
     const result = await analyzeCaregiverTranscript(trimmed);
 
     const duration = Date.now() - start;
@@ -100,33 +106,71 @@ export async function POST(request: NextRequest) {
     if (error instanceof PipelineError) {
       console.error(
         `[api/analyze] Pipeline error at step "${error.step}" (${duration}ms):`,
-        error
+        error.message
       );
+
+      // Classify the underlying cause for a user-safe message
+      const kind = classifyREALLMSError(error.cause ?? error);
+      const userMessage =
+        kind === "unknown" ? error.message : getREALLMSUserMessage(kind);
+
+      // Map REALLMS HTTP errors to appropriate HTTP status codes
+      const status =
+        kind === "auth"
+          ? 503
+          : kind === "rate_limit"
+          ? 429
+          : kind === "missing_key"
+          ? 503
+          : 500;
 
       return NextResponse.json(
         {
           error: "Pipeline error",
-          message: error.message,
+          message: userMessage,
           step: error.step,
         },
-        { status: 500 }
+        { status }
       );
     }
 
-    // Misconfigured env edge case
-    if (error instanceof Error && error.message.includes("OPENAI_API_KEY")) {
-      console.error("[api/analyze] Missing API key:", error.message);
+    // Missing REALLMS key surfaced directly
+    if (
+      error instanceof Error &&
+      error.message.includes("REALLMS_API_KEY")
+    ) {
+      console.error("[api/analyze] Missing REALLMS API key");
 
       return NextResponse.json(
         {
           error: "Configuration error",
-          message: error.message,
+          message: "AI service is not configured. Please contact the administrator.",
         },
         { status: 503 }
       );
     }
 
-    // Unknown errors
+    // REALLMS HTTP errors surfaced directly (e.g. from OpenAI SDK APIError)
+    const kind = classifyREALLMSError(error);
+    if (kind !== "unknown") {
+      console.error(
+        `[api/analyze] REALLMS error (${kind}, ${duration}ms):`,
+        (error as Error)?.message ?? error
+      );
+
+      const status =
+        kind === "auth" ? 503 : kind === "rate_limit" ? 429 : 500;
+
+      return NextResponse.json(
+        {
+          error: "AI service error",
+          message: getREALLMSUserMessage(kind),
+        },
+        { status }
+      );
+    }
+
+    // Unknown errors — do not expose internals
     console.error(
       `[api/analyze] Unexpected error (${duration}ms):`,
       error
@@ -135,7 +179,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error: "Internal server error",
-        message: "An unexpected error occurred.",
+        message: "An unexpected error occurred. Please try again.",
       },
       { status: 500 }
     );
