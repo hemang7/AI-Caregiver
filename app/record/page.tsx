@@ -9,7 +9,20 @@ import { cn } from "@/lib/utils";
 type AnalyzeStatus = "idle" | "transcribing" | "analyzing" | "error";
 type InputMode = "voice" | "paste";
 
-const DEMO_TRANSCRIPT = `Patient was alert and oriented. Took morning medications at 9am without issues. Blood pressure was 128 over 82. Ate about 80% of breakfast. Noted mild fatigue but no dizziness. Mobility stable using walker. No falls reported.`;
+const DEMO_TRANSCRIPT = `Um so this is the morning visit for Eleanor, she's 79. Arrived at around 9 15, she was awake but seemed a little more confused than usual, like she asked me twice what day it was and then said she thought her daughter had already visited, which she hadn't. So that was a bit concerning.
+
+Blood pleasure was 148 over 94, which is higher than last visit when it was 132 over 86. She said she felt a little dizzy when she stood up from the bed, I had to hold her arm. She didn't fall but it was close, she kind of grabbed the nightstand to steady herself. I'd call it a near fall. Using her walker but slower than usual and she said her left knee is bothering her more this week.
+
+Meds — she took her morning mats at 9 30, metoprolol and the blood thinner, but she was unsure if she took her evening dose yesterday. She said she couldn't remember. I checked the pill organizer and Tuesday evening compartment looks like it may still have the pills in it, so possibly a missed dose. I flagged it in the medication log.
+
+Ate about half of breakfast, oatmeal and juice. Said she wasn't very hungry and her stomach felt off. She did drink about two glasses of water during the visit which is good.
+
+She was able to do her morning hygiene with just verbal prompts, didn't need physical assist for that. We did a short walk to the kitchen and back, maybe 40 feet, and she was okay but needed a couple of rest stops. Last week she did that without stopping.
+
+She mentioned pain in her lower back, maybe a 4 out of 10, said it's been there a few days. No skin breakdown noted. Mood was a little flat, not her usual self, she didn't want to watch her morning show which she normally loves.
+
+I think she needs a nurse check-in soon, especially with the blood pressure and the possible missed blood thinner dose. Next visit is tomorrow morning.`;
+
 
 export default function RecordPage() {
   const router = useRouter();
